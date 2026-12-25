@@ -1,2 +1,21 @@
-# Linux-Facile
-Installer et désinstaller des logiciels sur Ubuntu sans retenir les commandes.
+![Linux Facile](linux-facile-logo.png)
+
+Version 1.0. Installer et désinstaller des logiciels sur Ubuntu sans retenir les commandes.
+
+![Installation locale](capture-1.png)
+
+## Fonctions
+- Installation de fichiers .deb, AppImage, .tar.gz / .tar.xz, Flatpak et Snap (Téléchargements ou clé USB)
+- Recherche et installation APT, Snap et Flatpak
+- Suivi et désinstallation des logiciels installés
+- Ligne de commande, mises à jour et nettoyage
+
+## Installation
+    sudo apt install ./linux-facile_1.0_all.deb
+
+Voir le [mode d'emploi](MODE_EMPLOI.md).
+
+## Avertissement
+Conçu pour Ubuntu. Les installations et désinstallations n'ont pas été validées par des tests automatiques sur un système réel. Utilisation à vos risques.
+
+© 2026 Philippe LEVEQUE, licence MIT. Créé avec l'aide de Claude AI.
