@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Linux Facile 1.0 - Copyright (c) 2026 Philippe LEVEQUE - Licence MIT
+# Linux Facile 1.1 - Copyright (c) 2026 Philippe LEVEQUE - Licence MIT
 # Créé avec l'aide de Claude AI
 """Linux Facile : installer / désinstaller des applications sans retenir les commandes."""
 import json, os, re, shlex, shutil, subprocess, sys, tarfile, tarfile, tempfile, threading, queue
@@ -55,7 +55,7 @@ class App(tk.Tk):
             self.iconphoto(True, self.icon)
         except tk.TclError:
             pass
-        self.title("Linux Facile 1.0")
+        self.title("Linux Facile 1.1")
         self.geometry("850x560")
         self.pm = next((p for p in PM if shutil.which(p)), None)
         self.q, self.busy, self.buttons, self.page = queue.Queue(), False, [], 0
@@ -65,9 +65,9 @@ class App(tk.Tk):
         self.pwd = ttk.Entry(top, show="•", width=22); self.pwd.pack(side="right")
         ttk.Label(top, text="Mot de passe sudo : ").pack(side="right")
         foot = ttk.Frame(self); foot.pack(side="bottom", pady=2)
-        ttk.Label(foot, text="Linux Facile 1.0 — © 2026 Philippe LEVEQUE — Licence MIT — Avec l'aide de Claude AI").pack(side="left", padx=6)
+        ttk.Label(foot, text="Linux Facile 1.1 — © 2026 Philippe LEVEQUE — Licence MIT — Avec l'aide de Claude AI").pack(side="left", padx=6)
         ttk.Button(foot, text="À propos", command=lambda: messagebox.showinfo(
-            "À propos", "Linux Facile 1.0\n© 2026 Philippe LEVEQUE\n\nLogiciel libre sous licence MIT, "
+            "À propos", "Linux Facile 1.1\n© 2026 Philippe LEVEQUE\n\nLogiciel libre sous licence MIT, "
             "fourni sans aucune garantie.\nCréé avec l'aide de Claude AI.")).pack(side="left")
         self.out = scrolledtext.ScrolledText(self, height=8)
         self.toggle = ttk.Button(self, text="Masquer / afficher la console", command=self.console)
@@ -679,6 +679,62 @@ class App(tk.Tk):
             return
         icon = filedialog.askopenfilename(title="2. Choisir l'image", filetypes=[("Image", "*.png *.svg *.xpm")])
         self.desktop(re.sub(r"[^A-Za-z0-9._-]", "-", Path(exe).stem), exe, icon or "application-x-executable")
+
+# --- Message à la fin d'une installation ---
+def announce_command(method):
+    def wrapper(self, command, done=None, root=False, quiet=False):
+        words = " ".join(command).split()
+        installing = (any(w in words for w in ("install", "-U", "-S"))
+                      and not any(w in words for w in ("-s", "--print", "--assumeno", "--dry-run", "--reinstall")))
+        removing = (any(w in words for w in ("remove", "uninstall", "purge"))
+                    and not any(w in words for w in ("-s", "--print", "--assumeno", "--dry-run", "--unused", "linux-facile")))
+        def finished(code, text):
+            if done:
+                done(code, text)
+            else:
+                self.log("✘ Échec\n" if code else "✔ Terminé\n")
+            if removing:
+                if code:
+                    messagebox.showerror("Linux Facile", "La désinstallation a échoué. Ouvrez la console pour voir pourquoi.")
+                else:
+                    messagebox.showinfo("Linux Facile", "Désinstallation terminée.")
+            elif not code:
+                messagebox.showinfo("Linux Facile", "Installation terminée.")
+            elif not ("--classic" in text and "--classic" not in words):
+                messagebox.showerror("Linux Facile", "L'installation a échoué. Ouvrez la console pour voir pourquoi.")
+        return method(self, command, finished if installing or removing else done, root, quiet)
+    return wrapper
+
+def announce_file(method):
+    def wrapper(self, *args):
+        self.recorded = None
+        method(self, *args)
+        if self.recorded:
+            messagebox.showinfo("Linux Facile", f"Installation de {self.recorded} terminée.")
+    return wrapper
+
+def remember(method):
+    def wrapper(self, kind, ident, add=True):
+        method(self, kind, ident, add)
+        if add:
+            self.recorded = ident
+        else:
+            self.removed = ident
+    return wrapper
+
+def announce_removal(method):
+    def wrapper(self, kind, ident):
+        self.removed = None
+        method(self, kind, ident)
+        if kind in ("appimage", "archive") and self.removed:
+            messagebox.showinfo("Linux Facile", f"Désinstallation de {ident} terminée.")
+    return wrapper
+
+App.uninstall = announce_removal(App.uninstall)
+App.run = announce_command(App.run)
+App.record = remember(App.record)
+App.appimage = announce_file(App.appimage)
+App.archive = announce_file(App.archive)
 
 if __name__ == "__main__":
     App().mainloop()
