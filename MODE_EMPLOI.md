@@ -1,7 +1,7 @@
-# Mode d'emploi de Linux Facile 1.0
+# Mode d'emploi de Linux Facile 1.1
 
 ## Démarrer
-Installez le paquet avec `sudo apt install ./linux-facile_1.0_all.deb`, puis ouvrez **Linux Facile** depuis le menu des applications. Saisissez votre mot de passe sudo en haut à droite : il n'est pas enregistré. La console, masquée au départ, s'ouvre avec le bouton en bas.
+Installez le paquet avec `sudo apt install ./linux-facile_1.1_all.deb`, puis ouvrez **Linux Facile** depuis le menu des applications. Saisissez votre mot de passe sudo en haut à droite : il n'est pas enregistré. La console, masquée au départ, s'ouvre avec le bouton en bas.
 
 ## 1. Installation d'un paquet local
 Choisissez « Depuis Téléchargements », « Depuis une clé USB » ou le bouton du format voulu, puis confirmez. Les AppImage et les archives vont dans `~/Applications`. Les archives de code source à compiler ne sont pas installées. « Créer une icône manuellement » : choisissez le programme, puis une image.
