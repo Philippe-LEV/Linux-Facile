@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-# Linux Facile 1.1 - Copyright (c) 2026 Philippe LEVEQUE - Licence MIT
+# Linux Facile 1.5 - Copyright (c) 2026 Philippe LEVEQUE - Licence MIT
 # Créé avec l'aide de Claude AI
 """Linux Facile : installer / désinstaller des applications sans retenir les commandes."""
 import json, os, re, shlex, shutil, subprocess, sys, tarfile, tarfile, tempfile, threading, queue
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk, filedialog, messagebox, scrolledtext, simpledialog
 from pathlib import Path
 
@@ -55,7 +56,7 @@ class App(tk.Tk):
             self.iconphoto(True, self.icon)
         except tk.TclError:
             pass
-        self.title("Linux Facile 1.1")
+        self.title("Linux Facile 1.5")
         self.geometry("850x560")
         self.pm = next((p for p in PM if shutil.which(p)), None)
         self.q, self.busy, self.buttons, self.page = queue.Queue(), False, [], 0
@@ -65,9 +66,9 @@ class App(tk.Tk):
         self.pwd = ttk.Entry(top, show="•", width=22); self.pwd.pack(side="right")
         ttk.Label(top, text="Mot de passe sudo : ").pack(side="right")
         foot = ttk.Frame(self); foot.pack(side="bottom", pady=2)
-        ttk.Label(foot, text="Linux Facile 1.1 — © 2026 Philippe LEVEQUE — Licence MIT — Avec l'aide de Claude AI").pack(side="left", padx=6)
+        ttk.Label(foot, text="Linux Facile 1.5 — © 2026 Philippe LEVEQUE — Licence MIT — Avec l'aide de Claude AI").pack(side="left", padx=6)
         ttk.Button(foot, text="À propos", command=lambda: messagebox.showinfo(
-            "À propos", "Linux Facile 1.1\n© 2026 Philippe LEVEQUE\n\nLogiciel libre sous licence MIT, "
+            "À propos", "Linux Facile 1.5\n© 2026 Philippe LEVEQUE\n\nLogiciel libre sous licence MIT, "
             "fourni sans aucune garantie.\nCréé avec l'aide de Claude AI.")).pack(side="left")
         self.out = scrolledtext.ScrolledText(self, height=8)
         self.toggle = ttk.Button(self, text="Masquer / afficher la console", command=self.console)
@@ -480,8 +481,8 @@ class App(tk.Tk):
     def upgrade(self):
         if self.pm != "apt-get":
             return messagebox.showinfo("Information", "Fonction prévue pour Ubuntu/Debian.")
-        if not self.pwd.get():
-            return messagebox.showwarning("Mot de passe", "Entrez votre mot de passe sudo.")
+        if not self.ask_password():
+            return
         def others():
             tools = [t for t in ("snap", "flatpak") if shutil.which(t)]
             if not tools or not messagebox.askyesno("Autres applications", f"Mettre à jour aussi {' et '.join(tools)} ?"):
@@ -735,6 +736,111 @@ App.run = announce_command(App.run)
 App.record = remember(App.record)
 App.appimage = announce_file(App.appimage)
 App.archive = announce_file(App.archive)
+
+# --- Mise à l'échelle de l'affichage ---
+SCALE_FILE = Path.home() / ".config/linux-facile/echelle"
+SCALES = ["Automatique", "80 %", "90 %", "100 %", "110 %", "125 %", "150 %", "175 %", "200 %"]
+
+def saved_scale():
+    try:
+        value = SCALE_FILE.read_text(encoding="utf-8").strip()
+        return value if value in SCALES else SCALES[0]
+    except OSError:
+        return SCALES[0]
+
+def scale_factor(win):
+    choice = saved_scale()
+    if choice != SCALES[0]:
+        return int(choice.split()[0]) / 100
+    dpi = 0
+    if shutil.which("xrdb"):
+        found = re.search(r"Xft\.dpi:\s*([\d.]+)", subprocess.run(["xrdb", "-query"], capture_output=True, text=True).stdout)
+        dpi = float(found.group(1)) if found else 0
+    by_dpi = (dpi or win.winfo_fpixels("1i")) / 96
+    # la densité annoncée est parfois excessive : on la limite selon la taille de l'écran
+    short, long = sorted((win.winfo_screenwidth(), win.winfo_screenheight()))
+    if short < 650:  # très petit écran
+        return 0.8
+    # au-delà de 100 % uniquement si l'écran dépasse 1920 x 1080 en proportion
+    return min(max(by_dpi, 1), max(1, min(long / 1920, short / 1080)), 3)
+
+def apply_scale(win):
+    f = scale_factor(win)
+    # les polices Tk sont en pixels sous Linux : il faut les agrandir une par une
+    for name in tkfont.names(win):
+        font = tkfont.nametofont(name, root=win)
+        size = font.cget("size")
+        pixels = -size if size < 0 else (size or 9) * 96 / 72
+        font.configure(size=-round(pixels * f))
+    ttk.Style(win).configure("Treeview", rowheight=tkfont.nametofont("TkDefaultFont", root=win).metrics("linespace") + round(6 * f))
+
+    def widgets(w):
+        for child in w.winfo_children():
+            yield child
+            yield from widgets(child)
+    for w in widgets(win):
+        if isinstance(w, ttk.Treeview):
+            for col in w["columns"]:
+                w.column(col, width=round(w.column(col, "width") * f))
+        elif isinstance(w, tk.Label):
+            if w.cget("wraplength"):
+                w.configure(wraplength=round(int(str(w.cget("wraplength"))) * f))
+            w.configure(font=("TkDefaultFont", -round(13 * f), "bold"))
+
+    win.update_idletasks()
+    width = max(round(850 * f), win.winfo_reqwidth())
+    height = max(round(560 * f), win.winfo_reqheight())
+    win.geometry(f"{min(width, win.winfo_screenwidth() - 40)}x{min(height, win.winfo_screenheight() - 80)}")
+
+    # réglage manuel dans la section Maintenance
+    box = ttk.Frame(win.pages[5]); box.pack(pady=8)
+    ttk.Label(box, text="Échelle de l'affichage : ").pack(side="left")
+    combo = ttk.Combobox(box, values=SCALES, state="readonly", width=14)
+    combo.set(saved_scale()); combo.pack(side="left")
+
+    def change(_):
+        SCALE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SCALE_FILE.write_text(combo.get(), encoding="utf-8")
+        if win.busy:
+            return messagebox.showinfo("Linux Facile", "Le réglage sera appliqué au prochain démarrage.")
+        win.destroy()
+        os.execv(sys.executable, [sys.executable, os.path.abspath(sys.argv[0])])
+    combo.bind("<<ComboboxSelected>>", change)
+
+def scaled(init):
+    def wrapper(self, *args):
+        init(self, *args)
+        apply_scale(self)
+    return wrapper
+
+App.__init__ = scaled(App.__init__)
+
+# --- Demande du mot de passe quand le champ est vide ---
+def ask_password(self):
+    if not self.pwd.get():
+        password = simpledialog.askstring("Mot de passe", "Entrez votre mot de passe sudo :", show="•", parent=self)
+        if password:
+            self.pwd.insert(0, password)
+    return bool(self.pwd.get())
+
+def password_first(method):
+    def wrapper(self, command, done=None, root=False, quiet=False):
+        if root and not self.busy and not self.ask_password():
+            return self.log("Opération annulée.\n")
+        return method(self, command, done, root, quiet)
+    return wrapper
+
+def forget_wrong_password(method):
+    def wrapper(self, text):
+        method(self, text)
+        if re.search(r"incorrect (password|authentication)|authentication failed|sorry, try again", text, re.I):
+            self.pwd.delete(0, "end")
+            messagebox.showerror("Linux Facile", "Mot de passe refusé.")
+    return wrapper
+
+App.ask_password = ask_password
+App.run = password_first(App.run)
+App.log = forget_wrong_password(App.log)
 
 if __name__ == "__main__":
     App().mainloop()
