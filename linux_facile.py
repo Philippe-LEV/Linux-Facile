@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Linux Facile 2.1 - Copyright (c) 2026 Philippe LEVEQUE - Licence MIT
+# Linux Facile 2.2 - Copyright (c) 2026 Philippe LEVEQUE - Licence MIT
 # Créé avec l'aide de Claude AI
 import json, os, re, shlex, shutil, subprocess, sys, tarfile, tempfile, threading, urllib.request
 from pathlib import Path
@@ -7,7 +7,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib
 
-VERSION = "2.1"
+VERSION = "2.2"
 RELEASES = "https://github.com/Philippe-LEV/Linux-Facile/releases/"
 HOME = Path.home()
 APPS, MENU, ICONS = HOME / "Applications", HOME / ".local/share/applications", HOME / ".local/share/icons"
@@ -26,6 +26,26 @@ def set_auto_check(enabled):
     else:
         NO_AUTO.parent.mkdir(parents=True, exist_ok=True)
         NO_AUTO.touch()
+
+# Clé publique de Philippe LEVEQUE : seules les mises à jour signées avec sa clé privée sont installées
+PUBLIC_KEY = """-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAjd8ih4b/b4l+4V5LmVFZ
+VJvKJkbZo4AnVOwgk8oY/JRU865s1LZuqyBMKkIiwn+V1fMTwg2hRy+/fYdEmAKV
+1u/M+UBE90nBgZAszK3HwyKpOw8NsFlrP5/UyI8dHtGpFyx1XJloEO/ETdnS9xv1
+8+HObCORaDJ3CObBismtJRs3vKnnYx/gG/qsYMkoFlRPvk8EhtWw+wa6O4zOGPx7
+k7D6yZNuNz7LP3LwDoWNiKYiHQ6/EX7to01fEydGlEW4ebx2txMq+U7FvQB530Mn
+xt/t/II3QklSx5EHNXuw0M7eEpONJJQuhyb2dEcMKzchRyy8UZAz7XPisgzr1gGD
+f8Pec+IamiF7ndAMeL/GmDkeNqi4pO4giDNZcURFAxdnCDJ8+bsjOPGey1fEdXYX
+1RHyry8/ZbsjO1IRFVOG281KI974gQEGZd7tKKKRHPYfsl1fjfcUpTY5EKhgw8Pv
+ENyYaZeWJfWWCoUTPZ1xLdVeTITGFshUYQSOmF8/O++bAgMBAAE=
+-----END PUBLIC KEY-----
+"""
+
+def signed(path, signature):
+    with tempfile.NamedTemporaryFile("w", suffix=".pem") as key:
+        key.write(PUBLIC_KEY); key.flush()
+        return subprocess.run(["openssl", "dgst", "-sha256", "-verify", key.name, "-signature", str(signature),
+                               str(path)], capture_output=True).returncode == 0
 
 def capture(*cmd):
     if not shutil.which(cmd[0]):
@@ -585,6 +605,13 @@ class Win(Gtk.ApplicationWindow):
                     if total > 0:
                         GLib.idle_add(self.bar.set_fraction, min(blocks * size / total, 1))
                 urllib.request.urlretrieve(f"{RELEASES}download/{tag}/{path.name}", path, progress)
+                signature = path.with_name(path.name + ".sig")
+                try:
+                    urllib.request.urlretrieve(f"{RELEASES}download/{tag}/{signature.name}", signature)
+                except OSError:
+                    raise ValueError("signature absente de la release")
+                if not signed(path, signature):
+                    raise ValueError("signature invalide : paquet non installé")
                 info = capture("dpkg-deb", "-f", str(path), "Package", "Version")
                 if "Package: linux-facile\n" not in info or f"Version: {version}\n" not in info:
                     raise ValueError("fichier inattendu")
