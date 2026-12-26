@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Linux Facile 2.0 - Copyright (c) 2026 Philippe LEVEQUE - Licence MIT
+# Linux Facile 2.1 - Copyright (c) 2026 Philippe LEVEQUE - Licence MIT
 # Créé avec l'aide de Claude AI
 import json, os, re, shlex, shutil, subprocess, sys, tarfile, tempfile, threading, urllib.request
 from pathlib import Path
@@ -7,7 +7,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib
 
-VERSION = "2.0"
+VERSION = "2.1"
 RELEASES = "https://github.com/Philippe-LEV/Linux-Facile/releases/"
 HOME = Path.home()
 APPS, MENU, ICONS = HOME / "Applications", HOME / ".local/share/applications", HOME / ".local/share/icons"
@@ -17,6 +17,15 @@ SYSTEM = re.compile(r"(linux-|grub|shim|systemd|apt$|dpkg|sudo|snapd|gnome-shell
                     r"libc6|software-properties|update-manager|hwloc|hwctl|prompting-client|systemsettings)")
 SYSTEM_SNAP = re.compile(r"(core|snapd|bare$|gnome-|gtk-|mesa-|kde|snap-store|firmware-updater|desktop-security|"
                          r"hwctl|prompting-client)")
+
+NO_AUTO = HOME / ".config/linux-facile/sans-verification"
+
+def set_auto_check(enabled):
+    if enabled:
+        NO_AUTO.unlink(missing_ok=True)
+    else:
+        NO_AUTO.parent.mkdir(parents=True, exist_ok=True)
+        NO_AUTO.touch()
 
 def capture(*cmd):
     if not shutil.which(cmd[0]):
@@ -92,6 +101,10 @@ class Win(Gtk.ApplicationWindow):
         self.buttons(box, [("Mettre à jour les paquets", self.upgrade), ("Nettoyer les dépendances inutiles", self.clean),
                            ("Rechercher une nouvelle version", lambda: self.check_update(True)),
                            ("Désinstaller Linux Facile", self.uninstall_self), ("À propos", self.about)])
+        auto = Gtk.CheckButton(label="Rechercher les mises à jour au lancement")
+        auto.set_active(not NO_AUTO.exists())
+        auto.connect("toggled", lambda w: set_auto_check(w.get_active()))
+        box.add(auto)
 
         expander = Gtk.Expander(label="Console"); main.add(expander)
         scroll = Gtk.ScrolledWindow(min_content_height=140); expander.add(scroll)
@@ -99,7 +112,8 @@ class Win(Gtk.ApplicationWindow):
         scroll.add(self.console)
         self.tabs.connect("switch-page", lambda t, p, n: GLib.idle_add(self.refresh, n))
         self.show_all()
-        GLib.timeout_add(1500, lambda: self.check_update() and False)
+        if not NO_AUTO.exists():
+            GLib.timeout_add(1500, lambda: self.check_update() and False)
 
     # --- outils d'interface ---
     def page(self, title):

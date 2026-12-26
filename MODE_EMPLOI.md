@@ -1,7 +1,7 @@
-# Mode d'emploi de Linux Facile 2.0
+# Mode d'emploi de Linux Facile 2.1
 
 ## Démarrer
-Installez le paquet avec `sudo apt install ./linux-facile_2.0_all.deb`, puis ouvrez **Linux Facile** depuis le menu des applications. Le mot de passe sudo n'est jamais enregistré. La console s'ouvre en cliquant sur « Console », en bas.
+Installez le paquet avec `sudo apt install ./linux-facile_2.1_all.deb`, puis ouvrez **Linux Facile** depuis le menu des applications. Le mot de passe sudo n'est jamais enregistré. La console s'ouvre en cliquant sur « Console », en bas.
 
 Si le champ est vide, une fenêtre demande le mot de passe au moment voulu.
 
@@ -29,6 +29,6 @@ Mise à jour des paquets, nettoyage des dépendances et désinstallation de Linu
 © 2026 Philippe LEVEQUE, licence MIT. Créé avec l'aide de Claude AI.
 
 ## Mises à jour
-Au lancement, l'application consulte GitHub et propose d'installer une nouvelle version.
+Au lancement, l'application consulte GitHub et propose d'installer une nouvelle version. Cette vérification se désactive dans Maintenance.
 
 Contact : [freeman059@gmail.com](mailto:freeman059@gmail.com). Dépôt : <https://github.com/Philippe-LEV/Linux-Facile>
