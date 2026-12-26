@@ -1,197 +1,405 @@
 #!/usr/bin/env python3
-# Linux Facile 1.5 - Copyright (c) 2026 Philippe LEVEQUE - Licence MIT
+# Linux Facile 2.0 - Copyright (c) 2026 Philippe LEVEQUE - Licence MIT
 # Créé avec l'aide de Claude AI
-"""Linux Facile : installer / désinstaller des applications sans retenir les commandes."""
-import json, os, re, shlex, shutil, subprocess, sys, tarfile, tarfile, tempfile, threading, queue
-import tkinter as tk
-import tkinter.font as tkfont
-from tkinter import ttk, filedialog, messagebox, scrolledtext, simpledialog
+import json, os, re, shlex, shutil, subprocess, sys, tarfile, tempfile, threading, urllib.request
 from pathlib import Path
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
 
-APPS = Path.home() / "Applications"
-MENU = Path.home() / ".local/share/applications"
-ICONS = Path.home() / ".local/share/icons"
-
-# gestionnaire : (installer, désinstaller, simuler la désinstallation, actualiser, option "oui")
-PM = {
-    "apt-get": (["install"], ["remove"], ["-s", "remove"], ["update"], ["-y"]),
-    "dnf":     (["install"], ["remove"], ["remove", "--assumeno"], ["makecache"], ["-y"]),
-    "pacman":  (["-S", "--needed"], ["-Rs"], ["-Rs", "--print"], ["-Syu"], ["--noconfirm"]),
-    "zypper":  (["install"], ["remove"], ["remove", "--dry-run"], ["refresh"], ["-y"]),
-}
-
-HISTORY = Path.home() / ".local/share/linux-facile/installes.json"
+VERSION = "2.0"
+RELEASES = "https://github.com/Philippe-LEV/Linux-Facile/releases/"
+HOME = Path.home()
+APPS, MENU, ICONS = HOME / "Applications", HOME / ".local/share/applications", HOME / ".local/share/icons"
+HISTORY = HOME / ".local/share/linux-facile/installes.json"
 SYSTEM = re.compile(r"(linux-|grub|shim|systemd|apt$|dpkg|sudo|snapd|gnome-shell|gnome-session|gnome-control|"
-                    r"gnome-terminal|ptyxis|nautilus|gdm|network-manager|nvidia|xorg|ubuntu-|python3|libc6|"
-                    r"software-properties|update-manager)")
-SYSTEM_SNAP = re.compile(r"(core|snapd|bare$|gnome-|gtk-|mesa-|kde|snap-store|firmware-updater|desktop-security)")
-
-ARCHIVES = (".tar.gz", ".tar.xz", ".tgz")
-
-HIDDEN = re.compile(r"(hwloc|hwctl|hwtlc|nmconnectioneditor|networkmanager|promptingclient|systemsettings?)")
-
-def hidden(name):
-    return bool(HIDDEN.match(re.sub(r"[ _-]", "", name.lower())))
+                    r"gnome-terminal|ptyxis|nautilus|gdm|network-?manager|nm-connection|nvidia|xorg|ubuntu-|python3|"
+                    r"libc6|software-properties|update-manager|hwloc|hwctl|prompting-client|systemsettings)")
+SYSTEM_SNAP = re.compile(r"(core|snapd|bare$|gnome-|gtk-|mesa-|kde|snap-store|firmware-updater|desktop-security|"
+                         r"hwctl|prompting-client)")
 
 def capture(*cmd):
     if not shutil.which(cmd[0]):
         return ""
     return subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C.UTF-8"}).stdout
 
-def distro():
-    info = {}
+def history():
     try:
-        for line in open("/etc/os-release", encoding="utf-8"):
-            key, _, val = line.strip().partition("=")
-            info[key] = val.strip('"')
-    except OSError:
-        pass
-    return info.get("PRETTY_NAME", "Linux inconnu")
+        return json.loads(HISTORY.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
 
-class App(tk.Tk):
-    def __init__(self):
-        super().__init__(className="linux-facile")
-        try:
-            self.icon = tk.PhotoImage(file="/usr/share/icons/hicolor/256x256/apps/linux-facile.png")
-            self.iconphoto(True, self.icon)
-        except tk.TclError:
-            pass
-        self.title("Linux Facile 1.5")
-        self.geometry("850x560")
-        self.pm = next((p for p in PM if shutil.which(p)), None)
-        self.q, self.busy, self.buttons, self.page = queue.Queue(), False, [], 0
+def record(kind, ident, add=True):
+    items = [x for x in history() if x != [kind, ident]] + ([[kind, ident]] if add else [])
+    HISTORY.parent.mkdir(parents=True, exist_ok=True)
+    HISTORY.write_text(json.dumps(items), encoding="utf-8")
 
-        top = ttk.Frame(self); top.pack(fill="x", padx=8, pady=5)
-        ttk.Label(top, text=distro()).pack(side="left")
-        self.pwd = ttk.Entry(top, show="•", width=22); self.pwd.pack(side="right")
-        ttk.Label(top, text="Mot de passe sudo : ").pack(side="right")
-        foot = ttk.Frame(self); foot.pack(side="bottom", pady=2)
-        ttk.Label(foot, text="Linux Facile 1.5 — © 2026 Philippe LEVEQUE — Licence MIT — Avec l'aide de Claude AI").pack(side="left", padx=6)
-        ttk.Button(foot, text="À propos", command=lambda: messagebox.showinfo(
-            "À propos", "Linux Facile 1.5\n© 2026 Philippe LEVEQUE\n\nLogiciel libre sous licence MIT, "
-            "fourni sans aucune garantie.\nCréé avec l'aide de Claude AI.")).pack(side="left")
-        self.out = scrolledtext.ScrolledText(self, height=8)
-        self.toggle = ttk.Button(self, text="Masquer / afficher la console", command=self.console)
-        self.toggle.pack(side="bottom", pady=3)
-        side = ttk.Frame(self); side.pack(side="left", fill="y", padx=8)
-        body = ttk.Frame(self); body.pack(side="left", fill="both", expand=True, padx=8)
-        body.rowconfigure(0, weight=1); body.columnconfigure(0, weight=1)
-        self.pages = []
-        for i, title in enumerate(["Installation d'un paquet local", "Recherche d'application",
-                                   "Installés avec Linux Facile", "Logiciels désinstallables",
-                                   "Ligne de commande", "Maintenance"]):
-            ttk.Button(side, text=f"{i+1}. {title}", width=30, command=lambda i=i: self.show(i)).pack(pady=2)
-            page = ttk.LabelFrame(body, text=title); page.grid(row=0, column=0, sticky="nsew")
-            self.pages.append(page)
-        local, find, mine, every, line, care = self.pages
+def present(kind, ident):
+    if kind == "apt":
+        return "install ok installed" in capture("dpkg-query", "-W", "-f=${Status}", ident)
+    cmd = ["snap", "list", ident] if kind == "snap" else ["flatpak", "info", ident]
+    return bool(shutil.which(cmd[0])) and subprocess.run(cmd, capture_output=True).returncode == 0
 
-        self.column(local, [("📥 Depuis Téléchargements", self.downloads), ("🔌 Depuis une clé USB", self.from_usb),
-                            ("Installer un .deb / .rpm / .pkg", self.local), ("Installer une AppImage", self.appimage),
-                            ("Installer une archive .tar.gz / .tar.xz", self.archive),
-                            ("Créer une icône manuellement", self.make_icon)])
+def flatpaks():
+    return set(capture("flatpak", "list", "--app", "--columns=application").split())
 
-        bar = ttk.Frame(find); bar.pack(fill="x", padx=5, pady=5)
-        sources = [x for x, exe in [("Ubuntu/système", self.pm), ("Snap", shutil.which("snap")),
-                                    ("Flatpak", shutil.which("flatpak"))] if exe]
-        self.source = ttk.Combobox(bar, values=sources, state="readonly", width=16)
-        self.source.pack(side="left"); self.source.set(sources[0] if sources else "")
-        self.name = ttk.Entry(bar); self.name.pack(side="left", fill="x", expand=True, padx=5)
-        self.name.bind("<Return>", lambda e: self.search())
-        self.row(find, [("Rechercher", self.search), ("Installer", self.install),
-                        ("Actualiser", self.update_lists), ("Activer Flatpak", self.enable_flatpak)])
-        self.results = self.table(find)
-        self.results.bind("<<TreeviewSelect>>", self.pick)
-        self.source.bind("<<ComboboxSelected>>", lambda e: self.results.delete(*self.results.get_children()))
+class Win(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Linux Facile")
+        self.set_default_size(760, 600)
+        self.set_icon_name("linux-facile")
+        self.busy, self.password = False, ""
+        main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8); self.add(main)
+        self.status = Gtk.Label(label="Prêt", xalign=0, wrap=True); main.add(self.status)
+        self.bar = Gtk.ProgressBar(show_text=True, no_show_all=True); main.add(self.bar)
+        self.tabs = Gtk.Notebook(tab_pos=Gtk.PositionType.LEFT); main.pack_start(self.tabs, True, True, 0)
 
-        canvas = tk.Canvas(mine, highlightthickness=0, height=200)
-        scroll = ttk.Scrollbar(mine, command=canvas.yview); canvas.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y"); canvas.pack(fill="both", expand=True)
-        self.list = ttk.Frame(canvas)
-        win = canvas.create_window(0, 0, window=self.list, anchor="nw")
-        self.list.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
-        for key, step in (("<Button-4>", -1), ("<Button-5>", 1)):
-            self.bind_all(key, lambda e, s=step: self.page == 2 and canvas.yview_scroll(s, "units"))
+        box = self.page("Installation locale")
+        self.buttons(box, [("Depuis Téléchargements", self.downloads), ("Depuis une clé USB", self.usb),
+                           ("Choisir un fichier (.deb, AppImage, archive…)", lambda: self.pick_file(HOME)),
+                           ("Créer une icône manuellement", self.manual_icon)])
 
-        tk.Label(every, text="⚠ Attention : ne désinstallez pas une application sans être sûr de ce que vous faites.\n"
-                             "En cas de doute, conservez-la.", fg="#b00020", font=("TkDefaultFont", 10, "bold"),
-                 wraplength=520, justify="center").pack(padx=8, pady=6)
-        self.row(every, [("Désinstaller la sélection", self.remove_selected)])
-        self.all = self.table(every)
+        box = self.page("Recherche")
+        row = Gtk.Box(spacing=6); box.add(row)
+        self.source = Gtk.ComboBoxText()
+        for name in ["APT"] + [n for n in ("Snap", "Flatpak") if shutil.which(n.lower())]:
+            self.source.append_text(name)
+        self.source.set_active(0); row.add(self.source)
+        self.name = Gtk.Entry(placeholder_text="Nom de l'application"); row.pack_start(self.name, True, True, 0)
+        self.name.connect("activate", lambda *_: self.search())
+        self.buttons(box, [("Rechercher", self.search), ("Installer", self.install),
+                           ("Actualiser les listes", lambda: self.run(["apt-get", "update"], root=True)),
+                           ("Activer Flatpak", self.enable_flatpak)], horizontal=True)
+        self.results = self.table(box, ["Nom", "Description"])
+        self.results.get_selection().connect("changed", self.selected)
 
-        ttk.Label(line, text="N'exécutez qu'une commande dont vous comprenez la provenance.").pack(pady=8)
-        self.command = ttk.Entry(line); self.command.pack(fill="x", padx=8)
-        self.row(line, [("Exécuter", self.execute), ("Ouvrir dans un terminal", self.in_terminal)])
+        self.mine = self.page("Installés avec Linux Facile")
 
-        self.column(care, [("🔄 Mettre à jour les paquets", self.upgrade), ("⬆ Mettre à jour Linux Facile", self.update_self),
-                           ("🧹 Nettoyer les dépendances inutiles", self.clean),
-                           ("🗑 Désinstaller Linux Facile", self.uninstall_self)])
-        self.show(0)
-        self.after(100, self.poll)
+        box = self.page("Désinstallables")
+        warn = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
+        warn.set_markup('<span foreground="#c01c28"><b>⚠ Ne désinstallez pas une application sans être sûr de ce que '
+                        "vous faites.\nEn cas de doute, conservez-la.</b></span>")
+        box.add(warn)
+        self.all = self.table(box, ["Nom", "Source"])
+        self.buttons(box, [("Désinstaller la sélection", self.remove_selected)])
 
-    def row(self, parent, items, side="left"):
-        f = ttk.Frame(parent); f.pack(padx=5, pady=5)
-        for text, cmd in items:
-            b = ttk.Button(f, text=text, command=cmd)
-            b.pack(side=side, fill="x", padx=3, pady=3)
-            self.buttons.append(b)
+        box = self.page("Ligne de commande")
+        box.add(Gtk.Label(label="N'exécutez qu'une commande dont vous comprenez la provenance.", xalign=0, wrap=True))
+        self.command = Gtk.Entry(placeholder_text="sudo apt install …"); box.add(self.command)
+        self.buttons(box, [("Exécuter", self.execute), ("Ouvrir dans un terminal", self.terminal)])
 
-    def column(self, parent, items):
-        self.row(parent, items, side="top")
+        box = self.page("Maintenance")
+        self.buttons(box, [("Mettre à jour les paquets", self.upgrade), ("Nettoyer les dépendances inutiles", self.clean),
+                           ("Rechercher une nouvelle version", lambda: self.check_update(True)),
+                           ("Désinstaller Linux Facile", self.uninstall_self), ("À propos", self.about)])
 
-    def table(self, parent):
-        t = ttk.Treeview(parent, columns=("id", "desc"), show="headings", height=8)
-        t.heading("id", text="Nom"); t.heading("desc", text="Description / source")
-        t.column("id", width=220, stretch=False); t.column("desc", width=300)
-        t.pack(fill="both", expand=True, padx=5, pady=5)
-        return t
+        expander = Gtk.Expander(label="Console"); main.add(expander)
+        scroll = Gtk.ScrolledWindow(min_content_height=140); expander.add(scroll)
+        self.console = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        scroll.add(self.console)
+        self.tabs.connect("switch-page", lambda t, p, n: GLib.idle_add(self.refresh, n))
+        self.show_all()
+        GLib.timeout_add(1500, lambda: self.check_update() and False)
 
-    def console(self):
-        if self.out.winfo_ismapped():
-            self.out.pack_forget()
-        else:
-            self.out.pack(side="bottom", fill="x", padx=8, after=self.toggle)
+    # --- outils d'interface ---
+    def page(self, title):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+        scroll = Gtk.ScrolledWindow(); scroll.add(box)
+        self.tabs.append_page(scroll, Gtk.Label(label=title, xalign=0, margin_top=4, margin_bottom=4))
+        return box
 
-    def show(self, i):
-        self.page = i
-        self.pages[i].tkraise()
-        if i == 2: self.show_history()
-        if i == 3: self.show_all()
+    def buttons(self, box, items, horizontal=False):
+        if horizontal:
+            row = Gtk.Box(spacing=6); box.add(row); box = row
+        for text, action in items:
+            b = Gtk.Button(label=text); b.connect("clicked", lambda _, a=action: a()); box.add(b)
 
-    def history(self):
-        try:
-            return json.loads(HISTORY.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
+    def table(self, box, titles):
+        view = Gtk.TreeView(model=Gtk.ListStore(str, str))
+        for i, title in enumerate(titles):
+            view.append_column(Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=i))
+        scroll = Gtk.ScrolledWindow(min_content_height=220, shadow_type=Gtk.ShadowType.IN); scroll.add(view)
+        box.pack_start(scroll, True, True, 0)
+        return view
 
-    def record(self, kind, ident, add=True):
-        items = [x for x in self.history() if x != [kind, ident]] + ([[kind, ident]] if add else [])
-        HISTORY.parent.mkdir(parents=True, exist_ok=True)
-        HISTORY.write_text(json.dumps(items), encoding="utf-8")
+    def dialog(self, text, kind=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=kind, buttons=buttons, text=text)
+        answer = d.run(); d.destroy()
+        return answer == Gtk.ResponseType.OK
 
-    def present(self, kind, ident):
-        cmd = {"apt": ["dpkg-query", "-W", "-f=${Status}", ident], "snap": ["snap", "list", ident],
-               "flatpak": ["flatpak", "info", ident]}[kind]
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        return r.returncode == 0 and (kind != "apt" or "install ok installed" in r.stdout)
+    def confirm(self, text):
+        return self.dialog(text, Gtk.MessageType.QUESTION, Gtk.ButtonsType.OK_CANCEL)
 
-    def install_and_record(self, command, kind, names):
-        new = [n for n in names if not self.present(kind, n)]
+    def error(self, text):
+        self.dialog(text, Gtk.MessageType.ERROR)
+
+    def chooser(self, title, folder):
+        d = Gtk.FileChooserDialog(title=title, transient_for=self, action=Gtk.FileChooserAction.OPEN)
+        d.add_buttons("Annuler", Gtk.ResponseType.CANCEL, "Ouvrir", Gtk.ResponseType.OK)
+        d.set_current_folder(str(folder))
+        path = d.get_filename() if d.run() == Gtk.ResponseType.OK else None
+        d.destroy()
+        return path
+
+    def log(self, text):
+        buf = self.console.get_buffer(); buf.insert(buf.get_end_iter(), text)
+        self.console.scroll_to_iter(buf.get_end_iter(), 0, False, 0, 0)
+
+    def ask_password(self, again=False):
+        if self.password and not again:
+            return True
+        d = Gtk.Dialog(title="Mot de passe", transient_for=self, modal=True)
+        d.add_buttons("Annuler", Gtk.ResponseType.CANCEL, "Valider", Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        entry = Gtk.Entry(visibility=False, activates_default=True, margin=12)
+        d.get_content_area().add(Gtk.Label(label="Entrez votre mot de passe sudo :", margin=12))
+        d.get_content_area().add(entry); d.show_all()
+        value = entry.get_text() if d.run() == Gtk.ResponseType.OK else ""
+        d.destroy()
+        if not value:
+            return False
+        if subprocess.run(["sudo", "-k", "-S", "-p", "", "true"], input=value + "\n", text=True,
+                          capture_output=True).returncode:
+            self.error("Mot de passe refusé.")
+            return False
+        self.password = value
+        return True
+
+    # --- exécution des commandes ---
+    def run(self, cmd, done=None, root=False, quiet=False):
+        if self.busy:
+            return self.dialog("Une opération est déjà en cours.")
+        if root and not self.ask_password():
+            return
+        words = " ".join(cmd).split()
+        dry = any(w in words for w in ("-s", "--assumeno"))
+        action = None if dry or quiet or "--unused" in words or "autoremove" in words else \
+            "Désinstallation" if {"remove", "uninstall", "purge"} & set(words) else \
+            "Installation" if "install" in words else None
+        full = ["sudo", "-k", "-S", "-p", "", "env", "DEBIAN_FRONTEND=noninteractive", *cmd] if root else cmd
+        self.busy = True
+        self.status.set_text("Opération en cours…"); self.bar.set_text(""); self.bar.show()
+        self.log(f"\n$ {'sudo ' if root else ''}{shlex.join(cmd)}\n")
+        pulse = GLib.timeout_add(150, lambda: self.bar.pulse() or True)
+
+        def finish(code, text):
+            GLib.source_remove(pulse); self.bar.hide(); self.busy = False
+            self.status.set_text("Échec (voir la console)" if code else "Terminé")
+            if done:
+                done(code, text)
+            if action and not (code and "--classic" in text and "--classic" not in words):
+                if code:
+                    self.error(f"{action} : échec. Ouvrez la console pour voir pourquoi.")
+                else:
+                    self.dialog(f"{action} terminée.")
+
+        def work():
+            text, code = "", 1
+            try:
+                p = subprocess.Popen(full, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True, errors="replace", env={**os.environ, "LC_ALL": "C.UTF-8"})
+                p.stdin.write(self.password + "\n" if root else ""); p.stdin.close()
+                for line in p.stdout:
+                    text += line
+                    if not quiet:
+                        GLib.idle_add(self.log, line)
+                code = p.wait()
+            except OSError as e:
+                GLib.idle_add(self.log, f"{e}\n")
+            GLib.idle_add(finish, code, text)
+        threading.Thread(target=work, daemon=True).start()
+
+    def install_record(self, cmd, kind, ident):
+        new = not present(kind, ident)
         def done(code, text):
-            for n in new:
-                if self.present(kind, n): self.record(kind, n)
-            self.log("✘ Échec\n" if code else "✔ Terminé\n")
-        self.run(command, done, root=True)
+            if new and present(kind, ident):
+                record(kind, ident)
+            elif kind == "snap" and "--classic" in text and "--classic" not in cmd:
+                if self.confirm("Ce snap demande un accès complet au système. Continuer ?"):
+                    self.install_record([*cmd, "--classic"], kind, ident)
+        self.run(cmd, done, root=True)
 
-    def show_history(self):
-        for w in self.list.winfo_children(): w.destroy()
-        items = sorted(self.history(), key=lambda x: x[1].lower())
-        if not items:
-            ttk.Label(self.list, text="Aucune installation mémorisée.").pack(pady=20)
-        for kind, ident in items:
-            f = ttk.Frame(self.list); f.pack(fill="x", padx=8, pady=2)
-            ttk.Label(f, text=f"{ident}  ({kind})").pack(side="left")
-            ttk.Button(f, text="Désinstaller", command=lambda k=kind, n=ident: self.uninstall(k, n)).pack(side="right")
+    # --- recherche ---
+    def package(self):
+        n = self.name.get_text().strip()
+        if re.fullmatch(r"[A-Za-z0-9][\w.+-]*", n):
+            return n
+        self.error("Entrez un seul nom d'application (ex. : vlc).")
+
+    def search(self):
+        if not (n := self.package()):
+            return
+        src = self.source.get_active_text()
+        cmd = {"APT": ["apt-cache", "search", n], "Snap": ["snap", "find", n],
+               "Flatpak": ["flatpak", "search", "--columns=application,name,description", n]}[src]
+        def show(code, text):
+            lines = text.splitlines()
+            if src == "APT":
+                rows = [(a, d) for a, s, d in (l.partition(" - ") for l in lines) if s]
+            elif src == "Snap":
+                rows = [(c[0], c[-1]) for l in lines[1:] if len(c := l.split(None, 4)) == 5]
+            else:
+                rows = [(c[0], " — ".join(c[1:])) for l in lines if len(c := l.split("\t")) > 1]
+            rows.sort(key=lambda r: (r[0].lower() != n.lower(), n.lower() not in r[0].lower()))
+            model = self.results.get_model(); model.clear()
+            for r in rows[:200]:
+                model.append(r)
+            self.status.set_text(f"{len(rows)} résultat(s)")
+        self.run(cmd, show, quiet=True)
+
+    def selected(self, selection):
+        model, it = selection.get_selected()
+        if it:
+            self.name.set_text(model[it][0])
+
+    def install(self):
+        if not (n := self.package()):
+            return
+        src = self.source.get_active_text()
+        if src == "APT":
+            self.install_record(["apt-get", "install", "-y", n], "apt", n)
+        elif src == "Snap":
+            self.install_record(["snap", "install", n], "snap", n)
+        else:
+            self.install_record(["flatpak", "install", "-y", "--noninteractive", "flathub", n], "flatpak", n)
+
+    def enable_flatpak(self):
+        def done(code, text):
+            if not code and "Flatpak" not in [r[0] for r in self.source.get_model()]:
+                self.source.append_text("Flatpak")
+        self.run(["sh", "-c", "apt-get install -y flatpak && flatpak remote-add --if-not-exists flathub "
+                  "https://flathub.org/repo/flathub.flatpakrepo"], done, root=True)
+
+    # --- fichiers locaux ---
+    def downloads(self):
+        self.pick_file(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) or HOME)
+
+    def usb(self):
+        user = GLib.get_user_name()
+        drives = [d for r in (Path("/media") / user, Path("/run/media") / user) if r.is_dir()
+                  for d in r.iterdir() if os.path.ismount(d)]
+        if not drives:
+            return self.dialog("Aucune clé USB détectée. Ouvrez-la une fois dans le gestionnaire de fichiers.")
+        self.pick_file(drives[0] if len(drives) == 1 else drives[0].parent)
+
+    def pick_file(self, folder):
+        f = self.chooser("Choisir le fichier à installer", folder)
+        if not f or not self.confirm(f"Installer ce fichier ?\n{f}\n\nUniquement si sa source est fiable."):
+            return
+        low = f.lower()
+        if low.endswith(".deb"):
+            self.install_record(["apt-get", "install", "-y", f], "apt", capture("dpkg-deb", "-f", f, "Package").strip())
+        elif low.endswith(".appimage"):
+            self.appimage(f)
+        elif low.endswith((".tar.gz", ".tar.xz", ".tgz")):
+            self.archive(f)
+        elif low.endswith(".snap") and shutil.which("snap"):
+            name = Path(f).name.split("_")[0].removesuffix(".snap")
+            def done(code, text):
+                if not code: record("snap", name)
+            if self.confirm("Ce snap local ne sera pas vérifié. Continuer ?"):
+                self.run(["snap", "install", "--dangerous", f], done, root=True)
+        elif low.endswith((".flatpak", ".flatpakref")) and shutil.which("flatpak"):
+            before = flatpaks()
+            def done(code, text):
+                for a in flatpaks() - before:
+                    record("flatpak", a)
+            self.run(["flatpak", "install", "-y", "--noninteractive", f], done, root=True)
+        else:
+            self.error("Type de fichier non pris en charge.")
+
+    def desktop(self, name, exe, icon):
+        MENU.mkdir(parents=True, exist_ok=True)
+        quoted = re.sub(r'(["`$\\])', r"\\\1", str(exe)).replace("\\", "\\\\").replace("%", "%%")
+        (MENU / f"facile-{name}.desktop").write_text(
+            f'[Desktop Entry]\nType=Application\nName={name}\nExec="{quoted}"\nIcon={icon}\n'
+            "Terminal=false\nCategories=Utility;\n", encoding="utf-8")
+
+    def appimage(self, f):
+        name = re.sub(r"[^A-Za-z0-9._-]", "-", Path(f).stem)
+        APPS.mkdir(exist_ok=True); ICONS.mkdir(parents=True, exist_ok=True)
+        dest, icon = APPS / f"{name}.AppImage", "application-x-executable"
+        try:
+            if Path(f).resolve() != dest.resolve():
+                shutil.copy2(f, dest)
+            dest.chmod(0o755)
+            with tempfile.TemporaryDirectory() as tmp:
+                subprocess.run([str(dest), "--appimage-extract"], cwd=tmp, capture_output=True, timeout=120)
+                root = Path(tmp) / "squashfs-root"
+                for src in [*root.glob("*.svg"), *root.glob("*.png"), root / ".DirIcon"]:
+                    if src.is_file():
+                        icon = ICONS / f"facile-{name}{src.suffix or '.png'}"
+                        shutil.copy(src, icon)
+                        break
+        except (OSError, subprocess.SubprocessError) as e:
+            self.log(f"{e}\n")
+            if not dest.exists():
+                return self.error("Installation impossible.")
+        self.desktop(name, dest, icon); record("appimage", name)
+        self.dialog(f"Installation de {name} terminée.")
+
+    def archive(self, f):
+        name = re.sub(r"\.(tar\.(gz|xz)|tgz)$", "", Path(f).name, flags=re.I)
+        name = re.sub(r"[^A-Za-z0-9._-]", "-", name).strip(".-") or "application"
+        dest = APPS / name
+        if dest.exists() or not hasattr(tarfile, "data_filter"):
+            return self.error("Déjà installée, ou Python trop ancien pour extraire sans risque.")
+        APPS.mkdir(exist_ok=True)
+        try:
+            with tempfile.TemporaryDirectory(dir=APPS) as tmp:
+                out = Path(tmp) / "contenu"; out.mkdir()
+                with tarfile.open(f) as tar:
+                    tar.extractall(out, filter="data")
+                content = list(out.iterdir())
+                root = content[0] if len(content) == 1 and content[0].is_dir() else out
+                if any((root / m).exists() for m in ("configure", "Makefile", "CMakeLists.txt", "meson.build",
+                                                     "setup.py", "Cargo.toml", "autogen.sh")):
+                    return self.error("Code source à compiler : archive non installée.")
+                shutil.move(str(root), str(dest))
+        except (OSError, tarfile.TarError) as e:
+            return self.error(f"Extraction impossible : {e}")
+        record("archive", name)
+        if self.confirm("Créer une icône dans le menu des applications ?"):
+            exe = self.chooser("Choisir le programme à lancer", dest)
+            if exe:
+                images = sorted([*dest.rglob("*.png"), *dest.rglob("*.svg")], key=lambda p: p.stat().st_size)
+                self.desktop(name, exe, images[-1] if images else "application-x-executable")
+        self.dialog(f"Installation de {name} terminée.")
+
+    def manual_icon(self):
+        exe = self.chooser("1. Choisir le programme", "/opt")
+        if exe:
+            icon = self.chooser("2. Choisir l'image (ou Annuler)", HOME)
+            self.desktop(re.sub(r"[^A-Za-z0-9._-]", "-", Path(exe).stem), exe, icon or "application-x-executable")
+            self.dialog("Icône créée.")
+
+    # --- listes et désinstallation ---
+    def refresh(self, page):
+        if page == 2:
+            for w in self.mine.get_children():
+                w.destroy()
+            items = sorted(history(), key=lambda x: x[1].lower())
+            if not items:
+                self.mine.add(Gtk.Label(label="Aucune installation mémorisée."))
+            for kind, ident in items:
+                row = Gtk.Box(spacing=8); self.mine.add(row)
+                row.pack_start(Gtk.Label(label=f"{ident}  ({kind})", xalign=0, ellipsize=3), True, True, 0)
+                self.buttons(row, [("Désinstaller", lambda k=kind, n=ident: self.uninstall(k, n))])
+            self.mine.show_all()
+        elif page == 3:
+            keep = self.protected()
+            files = [str(f) for f in Path("/usr/share/applications").glob("*.desktop")
+                     if "NoDisplay=true" not in f.read_text(errors="ignore")]
+            owners = {l.split(":")[0] for l in capture("dpkg", "-S", *files).splitlines()} if files else set()
+            rows = [(p, "apt") for p in owners if p not in keep and not SYSTEM.match(p) and p != "linux-facile"]
+            rows += [(l.split()[0], "snap") for l in capture("snap", "list").splitlines()[1:]
+                     if not SYSTEM_SNAP.match(l.split()[0])]
+            rows += [(a, "flatpak") for a in flatpaks()]
+            rows += [(f.stem, "appimage") for f in APPS.glob("*.AppImage")]
+            rows += [(n, k) for k, n in history() if k == "archive"]
+            model = self.all.get_model(); model.clear()
+            for r in sorted(rows, key=lambda r: r[0].lower()):
+                model.append(r)
 
     def protected(self):
         names = set()
@@ -206,641 +414,189 @@ class App(tk.Tk):
                 names.add(p[0])
         return names
 
-    def show_all(self):
-        self.all.delete(*self.all.get_children())
-        rows = []
-        if self.pm == "apt-get":
-            keep = self.protected()
-            files = [str(f) for f in Path("/usr/share/applications").glob("*.desktop")
-                     if "NoDisplay=true" not in f.read_text(errors="ignore")]
-            owners = {l.split(":")[0] for l in capture("dpkg", "-S", *files).splitlines()} if files else set()
-            rows += [(p, "apt") for p in owners if p not in keep and not SYSTEM.match(p)]
-        for l in capture("snap", "list").splitlines()[1:]:
-            if not SYSTEM_SNAP.match(l.split()[0]):
-                rows.append((l.split()[0], "snap"))
-        rows += [(a, "flatpak") for a in capture("flatpak", "list", "--app", "--columns=application").split()]
-        rows += [(f.stem, "appimage") for f in APPS.glob("*.AppImage")]
-        rows += [(n, k) for k, n in self.history() if k == "archive"]
-        rows += [(n, k) for k, n in self.history() if k == "archive"]
-        rows = [r for r in rows if not hidden(r[0])]
-        for r in sorted(rows, key=lambda r: r[0].lower()):
-            self.all.insert("", "end", values=r)
-
     def remove_selected(self):
-        if sel := self.all.selection():
-            ident, kind = self.all.item(sel[0], "values")
-            self.uninstall(kind, ident)
+        model, it = self.all.get_selection().get_selected()
+        if it:
+            self.uninstall(model[it][1], model[it][0])
 
     def uninstall(self, kind, ident):
-        if self.busy:
+        if self.busy or not self.ask_password(again=True):
             return
-        password = simpledialog.askstring("Mot de passe", f"Mot de passe sudo pour désinstaller {ident} :", show="•")
-        if not password:
-            return
-        check = subprocess.run(["sudo", "-k", "-S", "-p", "", "true"], input=password + "\n",
-                               capture_output=True, text=True)
-        if check.returncode:
-            return messagebox.showerror("Erreur", "Mot de passe refusé.")
-        self.pwd.delete(0, "end"); self.pwd.insert(0, password)
         def done(code=0, text=""):
-            if code:
-                return self.log("✘ Échec\n")
-            self.record(kind, ident, add=False)
-            self.log(f"✔ {ident} désinstallé\n"); self.show(self.page)
-        if kind == "archive":
-            folder = APPS / ident
-            if folder.parent != APPS or ident in ("", ".", ".."):
+            if not code:
+                record(kind, ident, add=False); self.refresh(self.tabs.get_current_page())
+        if kind in ("appimage", "archive"):
+            if not self.confirm(f"Désinstaller {ident} ?") or ident in ("", ".", ".."):
                 return
-            if folder.exists():
-                shutil.rmtree(folder)
-            (MENU / f"facile-{ident}.desktop").unlink(missing_ok=True)
-            return done()
-        if kind == "appimage":
-            for p in [APPS / f"{ident}.AppImage", MENU / f"facile-{ident}.desktop", *ICONS.glob(f"facile-{ident}.*")]:
+            if kind == "archive":
+                shutil.rmtree(APPS / ident, ignore_errors=True)
+            else:
+                (APPS / f"{ident}.AppImage").unlink(missing_ok=True)
+            for p in [MENU / f"facile-{ident}.desktop", *ICONS.glob(f"facile-{ident}.*")]:
                 p.unlink(missing_ok=True)
-            return done()
-        if kind == "archive":
-            if not messagebox.askyesno("Confirmer", f"Supprimer le dossier {APPS / ident} et tout son contenu ?"):
-                return
-            shutil.rmtree(APPS / ident, ignore_errors=True)
-            (MENU / f"facile-{ident}.desktop").unlink(missing_ok=True)
-            return done()
-        if kind == "snap":
-            return self.sudo(["remove", ident], done, "snap")
-        if kind == "flatpak":
-            return self.sudo(["uninstall", "-y", "--noninteractive", ident], done, "flatpak")
-        if self.pm != "apt-get":
-            return messagebox.showinfo("Information", "Désinstallation prévue pour Ubuntu/Debian.")
+            done(); self.dialog("Désinstallation terminée.")
+        elif kind == "apt":
+            self.apt_confirm(["remove", ident], done, protect=True)
+        elif self.confirm(f"Désinstaller {ident} ?"):
+            cmd = ["snap", "remove"] if kind == "snap" else ["flatpak", "uninstall", "-y", "--noninteractive"]
+            self.run([*cmd, ident], done, root=True)
+
+    def apt_confirm(self, args, done=None, protect=False):
         def simulated(code, text):
             if code:
-                return self.log("✘ Simulation impossible\n")
+                return self.error("Simulation impossible.")
             gone = [l.split()[1] for l in text.splitlines() if l.startswith("Remv ")]
-            keep = self.protected()
-            risky = [p for p in gone if p in keep or SYSTEM.match(p) or hidden(p)]
-            if risky:
-                return messagebox.showwarning("Bloqué", "Cela toucherait au système : " + ", ".join(risky[:15]))
-            if messagebox.askyesno("Confirmer", "Seront supprimés : " + ", ".join(gone[:30]) +
-                                   (" … (voir la console)" if len(gone) > 30 else "")):
-                self.sudo(["remove", "-y", ident], done)
-        self.sudo(["-s", "remove", ident], simulated)
+            if not gone:
+                return self.dialog("Rien à supprimer.")
+            if protect:
+                keep = self.protected()
+                if risky := [p for p in gone if p in keep or SYSTEM.match(p)]:
+                    return self.error("Bloqué, cela toucherait au système : " + ", ".join(risky[:15]))
+            more = " … (liste complète dans la console)" if len(gone) > 30 else ""
+            if self.confirm("Seront supprimés : " + ", ".join(gone[:30]) + more):
+                self.run(["apt-get", *args, "-y"], done, root=True)
+        self.run(["apt-get", "-s", *args], simulated, root=True)
 
+    # --- ligne de commande ---
     def execute(self):
-        text = self.command.get().strip()
-        if not text or not messagebox.askyesno("Confirmer", f"Exécuter cette commande ?\n\n{text}"):
+        text = self.command.get_text().strip()
+        if not text or not self.confirm(f"Exécuter cette commande ?\n\n{text}"):
             return
         root = text.startswith("sudo ")
         rest = text[5:] if root else text
-        words = rest.split()
-        if not set(rest) & set(";&|<>$`()'\"\\") and len(words) > 2 and words[1] == "install":
-            kind = {"apt": "apt", "apt-get": "apt", "snap": "snap", "flatpak": "flatpak"}.get(words[0])
-            names = [w for w in words[2:] if re.fullmatch(r"[A-Za-z0-9][\w.+-]*", w)]
-            if kind == "flatpak":
-                names = [w for w in names if w.count(".") >= 2]
-            if root and kind and names:
-                return self.install_and_record(["sh", "-c", rest], kind, names)
-        self.run(["sh", "-c", rest], root=root)
+        w = rest.split()
+        kind = {"apt": "apt", "apt-get": "apt", "snap": "snap", "flatpak": "flatpak"}.get(w[0]) if w else None
+        names = [x for x in w[2:] if re.fullmatch(r"[A-Za-z0-9][\w.+-]*", x)]
+        if kind == "flatpak":
+            names = [x for x in names if x.count(".") >= 2]
+        new = []
+        if kind and len(w) > 2 and w[1] == "install" and not set(rest) & set(";&|<>$`()'\"\\"):
+            new = [n for n in names if not present(kind, n)]
+        def done(code, out):
+            for n in new:
+                if present(kind, n): record(kind, n)
+        self.run(["sh", "-c", rest], done, root=root)
 
-    def in_terminal(self):
-        text = self.command.get().strip()
-        if not text or not messagebox.askyesno("Confirmer", f"Exécuter dans un terminal ?\n\n{text}"):
+    def terminal(self):
+        text = self.command.get_text().strip()
+        if not text or not self.confirm(f"Exécuter dans un terminal ?\n\n{text}"):
             return
         cmd = ["bash", "-c", 'eval "$1"; read -rp "Entrée pour fermer"', "bash", text]
-        for term, opt in [("gnome-terminal", "--"), ("ptyxis", "--"), ("konsole", "-e"),
-                          ("x-terminal-emulator", "-e"), ("xterm", "-e")]:
+        for term, opt in [("ptyxis", "--"), ("gnome-terminal", "--"), ("konsole", "-e"), ("x-terminal-emulator", "-e")]:
             if shutil.which(term):
                 return subprocess.Popen([term, opt, *cmd])
-        messagebox.showerror("Erreur", "Aucun terminal trouvé.")
+        self.error("Aucun terminal trouvé.")
 
-
-
-    def log(self, text):
-        self.out.insert("end", text); self.out.see("end")
-
-    def package(self):
-        n = self.name.get().strip()
-        if not self.pm:
-            messagebox.showerror("Erreur", "Distribution non prise en charge.")
-        elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", n):
-            messagebox.showerror("Erreur", "Entrez un seul nom de paquet (ex. : vlc).")
-        else:
-            return n
-
-    def sudo(self, args, done=None, tool=None):
-        self.run([tool or self.pm, *args], done, root=True)
-
-    def run(self, command, done=None, root=False, quiet=False):
-        """Exécute une commande. Le mot de passe reste en mémoire uniquement."""
-        if self.busy:
-            return
-        password = self.pwd.get()
-        if root and not password:
-            return messagebox.showwarning("Mot de passe", "Entrez votre mot de passe sudo.")
-        cmd = ["sudo", "-k", "-S", "-p", "", "env", "DEBIAN_FRONTEND=noninteractive", *command] if root else command
-        self.busy = True
-        for b in self.buttons: b.state(["disabled"])
-        self.log(f"\n$ {'sudo ' if root else ''}{shlex.join(command)}\n")
-
-        def work():
-            text, code = "", 1
-            try:
-                p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, text=True, errors="replace",
-                                     env={**os.environ, "LC_ALL": "C.UTF-8"})
-                p.stdin.write(password + "\n" if root else ""); p.stdin.close()
-                for line in p.stdout:
-                    text += line
-                    if not quiet: self.q.put(("log", line))
-                code = p.wait()
-            except OSError as e:
-                self.q.put(("log", f"{e}\n"))
-            self.q.put(("end", (code, text, done)))
-        threading.Thread(target=work, daemon=True).start()
-
-    def poll(self):
-        while not self.q.empty():
-            kind, data = self.q.get()
-            if kind == "log":
-                self.log(data)
-                continue
-            code, text, done = data
-            self.busy = False
-            for b in self.buttons: b.state(["!disabled"])
-            if done: done(code, text)
-            else: self.log("✔ Terminé\n" if code == 0 else f"✘ Échec (code {code})\n")
-        self.after(100, self.poll)
-
-    def search(self):
-        if not (n := self.package()):
-            return
-        src = self.source.get()
-        cmd = {"Snap": ["snap", "find", n],
-               "Flatpak": ["flatpak", "search", "--columns=application,name,description", n]}.get(src)
-        if not cmd:
-            cmd = {"apt-get": ["apt-cache", "search", n], "dnf": ["dnf", "search", n],
-                   "pacman": ["pacman", "-Ss", n], "zypper": ["zypper", "search", n]}[self.pm]
-        self.results.delete(*self.results.get_children())
-
-        def show(code, text):
-            lines, rows = text.splitlines(), []
-            if src == "Snap":
-                if lines and lines[0].startswith("Name"):
-                    rows = [(c[0], c[-1]) for l in lines[1:] if len(c := l.split(None, 4)) == 5]
-            elif src == "Flatpak":
-                rows = [(c[0], " — ".join(c[1:])) for l in lines if len(c := l.split("\t")) > 1]
-            elif self.pm == "apt-get":
-                rows = [(a, d) for a, sep, d in (l.partition(" - ") for l in lines) if sep]
-            else:  # autres distributions : résultats bruts dans la console
-                return self.log(text)
-            rows.sort(key=lambda r: (r[0].lower() != n.lower(), n.lower() not in r[0].lower()))
-            for r in rows[:200]:
-                self.results.insert("", "end", values=r)
-            self.log(f"{len(rows)} résultat(s)\n" if rows else f"Aucun résultat.\n{text[:500]}")
-        self.run(cmd, show, quiet=True)
-
-    def pick(self, _):
-        if sel := self.results.selection():
-            self.name.delete(0, "end")
-            self.name.insert(0, self.results.item(sel[0], "values")[0])
-
-    def install(self, classic=False):
-        if not (n := self.package()):
-            return
-        src = self.source.get()
-        if src == "Snap":
-            def check(code, text):
-                if code and not classic and "--classic" in text:
-                    if messagebox.askyesno("Snap classique", f"{n} demande un accès complet au système. Continuer ?"):
-                        return self.install(classic=True)
-                if new and not code: self.record("snap", n)
-                self.log("✘ Échec\n" if code else "✔ Terminé\n")
-            new = not self.present("snap", n)
-            self.sudo(["install", n, *(["--classic"] if classic else [])], check, "snap")
-        elif src == "Flatpak":
-            self.install_and_record(["flatpak", "install", "-y", "--noninteractive", "flathub", n], "flatpak", [n])
-        else:
-            i, *_, yes = PM[self.pm]
-            if self.pm == "apt-get":
-                self.install_and_record([self.pm, *i, *yes, n], "apt", [n])
-            else:
-                self.sudo([*i, *yes, n])
-
-
-    def enable_flatpak(self):
-        if self.pm != "apt-get":
-            return messagebox.showinfo("Flatpak", "Activation automatique prévue pour Ubuntu/Debian.")
-        script = ("apt-get install -y flatpak && flatpak remote-add --if-not-exists flathub "
-                  "https://flathub.org/repo/flathub.flatpakrepo")
-        def done(code, text):
-            if code:
-                return self.log("✘ Échec\n")
-            self.source["values"] = list(dict.fromkeys([*self.source["values"], "Flatpak"]))
-            self.log("✔ Flatpak activé. Redémarrez la session pour voir les icônes dans le menu.\n")
-        self.run(["sh", "-c", script], done, root=True)
-
-    def update_lists(self):
-        if self.pm:  # sur Arch, -Syu met tout le système à jour
-            self.sudo([*PM[self.pm][3], *(PM[self.pm][4] if self.pm == "pacman" else [])])
-
-
-    def apt_confirm(self, args, question, after=None):
-        """Simule, demande confirmation, puis exécute."""
-        if self.pm != "apt-get":
-            return messagebox.showinfo("Information", "Fonction prévue pour Ubuntu/Debian.")
-        def done(code, text):
-            if code:
-                self.log("✘ Échec\n")
-            elif after:
-                after()
-            else:
-                self.log("✔ Terminé\n")
-        def confirm(code, text):
-            if code:
-                return self.log("✘ Simulation impossible\n")
-            gone = [l.split()[1] for l in text.splitlines() if l.startswith("Remv ")]
-            if not gone:
-                self.log("Aucun paquet système à supprimer.\n")
-                return after() if after else None
-            names = ", ".join(gone[:30]) + (" … (liste complète dans la console)" if len(gone) > 30 else "")
-            if messagebox.askyesno("Confirmer", f"{question}\n\n{len(gone)} paquet(s) : {names}"):
-                self.sudo([*args, "-y"], done)
-        self.sudo(["-s", *args], confirm)
-
-    def clean(self):
-        def flatpak():
-            if shutil.which("flatpak") and messagebox.askyesno("Flatpak", "Supprimer aussi les composants Flatpak inutilisés ?"):
-                self.sudo(["uninstall", "--unused", "-y", "--noninteractive"], tool="flatpak")
-        self.apt_confirm(["autoremove"], "Supprimer les dépendances inutiles ?", flatpak)
-
-    def uninstall_self(self):
-        def close():
-            messagebox.showinfo("Linux Facile", "Linux Facile est désinstallé.")
-            self.destroy()
-        self.apt_confirm(["remove", "--autoremove", "linux-facile"],
-                         "Désinstaller Linux Facile et les dépendances inutiles ?", close)
-
+    # --- maintenance ---
     def upgrade(self):
-        if self.pm != "apt-get":
-            return messagebox.showinfo("Information", "Fonction prévue pour Ubuntu/Debian.")
-        if not self.ask_password():
-            return
         def others():
-            tools = [t for t in ("snap", "flatpak") if shutil.which(t)]
-            if not tools or not messagebox.askyesno("Autres applications", f"Mettre à jour aussi {' et '.join(tools)} ?"):
-                return
-            def step(code=0, text=""):
-                if code:
-                    self.log("✘ Échec\n")
-                if not tools:
-                    return self.log("Mises à jour terminées (voir les messages ci-dessus).\n")
-                t = tools.pop(0)
-                self.sudo(["refresh"] if t == "snap" else ["update", "-y", "--noninteractive"], step, t)
-            step()
-        def installed(code, text):
+            for tool, args in (("snap", ["refresh"]), ("flatpak", ["update", "-y", "--noninteractive"])):
+                if shutil.which(tool):
+                    yield [tool, *args]
+        def chain(todo, code=0, text=""):
             if code:
-                return self.log("✘ Échec de la mise à jour\n")
-            self.log("✔ Paquets à jour\n"); others()
+                return self.error("Une mise à jour a échoué. Ouvrez la console.")
+            if not todo:
+                return self.dialog("Mises à jour terminées.")
+            self.run(todo[0], lambda c, t: chain(todo[1:], c, t), root=True)
         def simulated(code, text):
             if code:
-                return self.log("✘ Vérification impossible\n")
+                return self.error("Vérification impossible.")
             pkgs = [l.split()[1] for l in text.splitlines() if l.startswith("Inst ")]
-            if not pkgs:
-                self.log("✔ Aucune mise à jour système à installer.\n")
-                return others()
             names = ", ".join(pkgs[:30]) + (" …" if len(pkgs) > 30 else "")
-            if messagebox.askyesno("Mises à jour", f"Installer {len(pkgs)} paquet(s) ?\n\n{names}"):
-                self.sudo(["upgrade", "--with-new-pkgs", "-y"], installed)
+            message = f"Installer {len(pkgs)} paquet(s) ?\n{names}" if pkgs else "Aucun paquet APT à mettre à jour."
+            if self.confirm(message + "\n\nLes applications Snap et Flatpak seront aussi mises à jour."):
+                first = [["sh", "-c", "apt-get upgrade --with-new-pkgs -y"]] if pkgs else []
+                chain(first + list(others()))
         def refreshed(code, text):
             if code:
-                return self.log("✘ Actualisation impossible (mot de passe ? connexion ?)\n")
-            self.sudo(["-s", "upgrade", "--with-new-pkgs"], simulated)
-        self.sudo(["update"], refreshed)
+                return self.error("Actualisation impossible. Vérifiez la connexion.")
+            self.run(["apt-get", "-s", "upgrade", "--with-new-pkgs"], simulated, root=True)
+        self.run(["apt-get", "update"], refreshed, root=True)
 
-    def update_self(self):
-        if self.pm != "apt-get":
-            return messagebox.showinfo("Information", "Fonction prévue pour Ubuntu/Debian.")
-        def out(*cmd):
-            return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
-        folder = Path(out("xdg-user-dir", "DOWNLOAD") if shutil.which("xdg-user-dir") else Path.home() / "Downloads")
-        current = out("dpkg-query", "-W", "-f=${Version}", "linux-facile") or "0"
-        best = filedialog.askopenfilename(title="Choisir la mise à jour de Linux Facile", initialdir=folder,
-                                          filetypes=[("Linux Facile", "linux-facile*.deb")])
-        if not best:
-            return
-        if out("dpkg-deb", "-f", best, "Package") != "linux-facile":
-            return messagebox.showerror("Erreur", "Ce fichier n'est pas un paquet Linux Facile.")
-        version = out("dpkg-deb", "-f", best, "Version")
-        if not messagebox.askyesno("Mise à jour", f"Installer la version {version} ?\n{best}\n\n"
-                                   "Uniquement si vous connaissez la provenance de ce fichier."):
-            return
+    def clean(self):
+        self.apt_confirm(["autoremove"])
+
+    def uninstall_self(self):
         def done(code, text):
-            if code:
-                return self.log("✘ Échec de la mise à jour\n")
-            messagebox.showinfo("Linux Facile", "Mise à jour installée. L'application va redémarrer.")
-            self.destroy()
+            if not code:
+                GLib.timeout_add(3000, self.destroy)
+        self.apt_confirm(["remove", "linux-facile"], done)
+
+    def about(self):
+        d = Gtk.AboutDialog(transient_for=self, modal=True, program_name="Linux Facile", version=VERSION,
+                            logo_icon_name="linux-facile", copyright="© 2026 Philippe LEVEQUE",
+                            license_type=Gtk.License.MIT_X11, website=RELEASES.removesuffix("releases/"),
+                            website_label="Projet sur GitHub",
+                            comments="Créé avec l'aide de Claude AI\nContact : freeman059@gmail.com")
+        d.run(); d.destroy()
+
+    # --- mise à jour depuis GitHub ---
+    def check_update(self, manual=False):
+        def number(v):
+            return tuple(int(x) for x in v.lstrip("v").split("."))
+        def offer(tag):
+            if tag and number(tag) > number(VERSION):
+                if self.confirm(f"La version {tag.lstrip('v')} est disponible. La télécharger et l'installer ?"):
+                    self.self_update(tag)
+            elif manual:
+                self.dialog("Aucune nouvelle version trouvée." if tag else "Vérification impossible.")
+        def work():
+            try:
+                with urllib.request.urlopen(RELEASES + "latest", timeout=10) as r:
+                    tag = r.geturl().rstrip("/").split("/")[-1]
+                tag = tag if re.fullmatch(r"v?\d+(\.\d+)+", tag) else None
+            except OSError:
+                tag = None
+            GLib.idle_add(offer, tag)
+        threading.Thread(target=work, daemon=True).start()
+
+    def self_update(self, tag):
+        if self.busy or not self.ask_password():
+            return
+        self.busy = True
+        version = tag.lstrip("v")
+        folder = tempfile.mkdtemp()
+        path = Path(folder) / f"linux-facile_{version}_all.deb"
+        self.status.set_text("Téléchargement…"); self.bar.set_fraction(0); self.bar.set_text(None); self.bar.show()
+        def fail(message):
+            self.busy = False; self.bar.hide(); self.status.set_text("Échec de la mise à jour")
+            self.error(f"La mise à jour a échoué : {message}")
+        def restart():
+            self.password = ""
             os.execv(sys.executable, [sys.executable, "/usr/bin/linux-facile"])
-        self.sudo(["install", "-y", "--reinstall", "--allow-downgrades", str(best)], done)
-
-    def from_usb(self):
-        user = os.environ.get("USER", "")
-        roots = [Path("/media") / user, Path("/run/media") / user]
-        drives = [d for r in roots if user and r.is_dir() for d in r.iterdir() if os.path.ismount(d)]
-        if not drives:
-            return messagebox.showinfo("Clé USB", "Aucune clé détectée. Branchez-la, ouvrez-la une fois "
-                                       "dans le gestionnaire de fichiers, puis réessayez.")
-        self.downloads(drives[0] if len(drives) == 1 else drives[0].parent)
-
-    def downloads(self, start=None):
-        try:  # dossier réel, quelle que soit la langue du système
-            folder = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True).stdout.strip()
-        except OSError:
-            folder = ""
-        f = filedialog.askopenfilename(
-            initialdir=start or folder or Path.home() / "Downloads",
-            filetypes=[("Installateurs", "*.tar.gz *.tar.xz *.tgz *.deb *.AppImage *.appimage *.flatpak *.flatpakref *.snap *.rpm *.tar.gz *.tgz *.tar.xz *.tar.bz2"),
-                       ("Tous les fichiers", "*")])
-        if not f:
-            return
-        if re.search(r"\.(tar\.(gz|xz|bz2)|tgz)$", f, re.I):
-            return self.archive(f)
-        if f.lower().endswith(ARCHIVES):
-            return self.archive(f)
-        ext = Path(f).suffix.lower()
-        if ext == ".appimage":
-            return self.appimage(f)
-        if ext in (".deb", ".rpm"):
-            return self.local(f)
-        if ext not in (".flatpak", ".flatpakref", ".snap"):
-            return messagebox.showerror("Erreur", "Type de fichier non pris en charge.")
-        tool = "snap" if ext == ".snap" else "flatpak"
-        if not shutil.which(tool):
-            return messagebox.showerror("Erreur", f"{tool} n'est pas installé.")
-        if messagebox.askyesno("Confirmer", f"Installer {f} ?\nUniquement si la source est fiable."
-                               + ("\nCe snap ne sera pas vérifié." if tool == "snap" else "")):
-            args = ["install", "--dangerous", f] if tool == "snap" else ["install", "-y", "--noninteractive", f]
-            before = set(capture("flatpak", "list", "--app", "--columns=application").split())
-            def done(code, text):
-                if not code:
-                    if tool == "snap":
-                        self.record("snap", Path(f).name.split("_")[0].removesuffix(".snap"))
+        def work():
+            try:
+                def progress(blocks, size, total):
+                    if total > 0:
+                        GLib.idle_add(self.bar.set_fraction, min(blocks * size / total, 1))
+                urllib.request.urlretrieve(f"{RELEASES}download/{tag}/{path.name}", path, progress)
+                info = capture("dpkg-deb", "-f", str(path), "Package", "Version")
+                if "Package: linux-facile\n" not in info or f"Version: {version}\n" not in info:
+                    raise ValueError("fichier inattendu")
+                GLib.idle_add(self.status.set_text, "Installation…")
+                p = subprocess.Popen(["sudo", "-k", "-S", "-p", "", "apt-get", "install", "-y",
+                                      "-o", "APT::Status-Fd=1", str(path)], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+                p.stdin.write(self.password + "\n"); p.stdin.close()
+                for line in p.stdout:
+                    if line.startswith("pmstatus:"):
+                        GLib.idle_add(self.bar.set_fraction, float(line.split(":")[2]) / 100)
                     else:
-                        for a in set(capture("flatpak", "list", "--app", "--columns=application").split()) - before:
-                            self.record("flatpak", a)
-                self.log("✘ Échec\n" if code else "✔ Terminé\n")
-            self.sudo(args, done, tool)
+                        GLib.idle_add(self.log, line)
+                if p.wait():
+                    raise ValueError("installation refusée (voir la console)")
+                GLib.idle_add(self.status.set_text, "Terminé. Redémarrage…")
+                GLib.timeout_add(1500, restart)
+            except (OSError, ValueError) as e:
+                GLib.idle_add(fail, str(e))
+        threading.Thread(target=work, daemon=True).start()
 
-    def local(self, f=None):
-        ext = {"apt-get": "*.deb", "dnf": "*.rpm", "zypper": "*.rpm", "pacman": "*.pkg.tar.*"}
-        if not self.pm:
-            return
-        f = f or filedialog.askopenfilename(filetypes=[("Paquet", ext[self.pm])])
-        if f and messagebox.askyesno("Confirmer", f"Installer {f} ?\nUniquement si la source est fiable."):
-            action = ["-U"] if self.pm == "pacman" else ["install"]
-            command = [self.pm, *action, *PM[self.pm][4], str(f)]
-            if self.pm == "apt-get":
-                self.install_and_record(command, "apt", [capture("dpkg-deb", "-f", str(f), "Package").strip()])
-            else:
-                self.run(command, root=True)
-
-    def archive(self, f=None):
-        f = f or filedialog.askopenfilename(filetypes=[("Archive", "*.tar.gz *.tar.xz *.tgz")])
-        if not f or not messagebox.askyesno("Confirmer", "Cette archive vient-elle d'une source fiable ?"):
-            return
-        if not hasattr(tarfile, "data_filter"):
-            return messagebox.showerror("Erreur", "Mettez Python à jour pour extraire cette archive sans risque.")
-        name = re.sub(r"\.(tar\.(gz|xz)|tgz)$", "", Path(f).name, flags=re.I)
-        name = re.sub(r"[^A-Za-z0-9._-]", "-", name).strip(".-") or "application"
-        dest = APPS / name
-        if dest.exists():
-            return messagebox.showerror("Erreur", f"{dest} existe déjà. Désinstallez-le d'abord.")
-        APPS.mkdir(exist_ok=True)
-        try:
-            with tempfile.TemporaryDirectory(dir=APPS) as tmp:
-                out = Path(tmp) / "contenu"; out.mkdir()
-                with tarfile.open(f) as tar:
-                    tar.extractall(out, filter="data")
-                content = list(out.iterdir())
-                root = content[0] if len(content) == 1 and content[0].is_dir() else out
-                if any((root / m).exists() for m in ("configure", "Makefile", "CMakeLists.txt", "meson.build",
-                                                     "setup.py", "Cargo.toml", "autogen.sh")):
-                    return messagebox.showwarning("Code source", "Cette archive doit être compilée : "
-                                                  "elle n'est pas installée. Consultez son fichier README.")
-                shutil.move(str(root), str(dest))
-        except (OSError, tarfile.TarError) as e:
-            return messagebox.showerror("Erreur", f"Extraction impossible : {e}")
-        self.record("archive", name)
-        self.log(f"✔ Décompressé dans {dest}\n")
-        if not messagebox.askyesno("Icône", "Créer une icône dans le menu des applications ?"):
-            return
-        def runnable(p):
-            if not (p.is_file() and os.access(p, os.X_OK)) or ".so" in p.name or "crash" in p.name or "sandbox" in p.name:
-                return False
-            with open(p, "rb") as h:
-                return h.read(4).startswith((b"\x7fELF", b"#!"))
-        found = [p for d in ("*", "*/*") for p in dest.glob(d) if runnable(p)]
-        base = re.split(r"[-_.]", name)[0].lower()
-        match = [p for p in found if p.stem.lower() == base]
-        exe = match[0] if len(match) == 1 else found[0] if len(found) == 1 else None
-        if not exe:
-            exe = filedialog.askopenfilename(title="Choisir le programme à lancer", initialdir=dest)
-        if not exe:
-            return self.log("Aucune icône créée.\n")
-        images = [p for p in [*dest.rglob("*.png"), *dest.rglob("*.svg")] if p.is_file()]
-        images.sort(key=lambda p: (base in p.stem.lower() or "icon" in p.stem.lower(), p.stat().st_size), reverse=True)
-        self.desktop(name, exe, images[0] if images else "application-x-executable")
-
-    def appimage(self, f=None):
-        f = f or filedialog.askopenfilename(filetypes=[("AppImage", "*.AppImage *.appimage")])
-        if not f or not messagebox.askyesno("Confirmer", "Cette AppImage vient-elle d'une source fiable ?"):
-            return
-        name = re.sub(r"[^A-Za-z0-9._-]", "-", Path(f).stem)
-        APPS.mkdir(exist_ok=True); ICONS.mkdir(parents=True, exist_ok=True)
-        dest = APPS / f"{name}.AppImage"
-        if Path(f).resolve() != dest.resolve():
-            shutil.copy2(f, dest)
-        dest.chmod(0o755)
-        icon = "application-x-executable"
-        with tempfile.TemporaryDirectory() as tmp:
-            try:  # extraction pour récupérer l'icône
-                subprocess.run([str(dest), "--appimage-extract"], cwd=tmp, capture_output=True, timeout=120)
-                root = Path(tmp) / "squashfs-root"
-                for src in [*root.glob("*.svg"), *root.glob("*.png"), root / ".DirIcon"]:
-                    if src.is_file():
-                        target = ICONS / f"facile-{name}{src.suffix or '.png'}"
-                        shutil.copy(src, target); icon = target
-                        break
-            except (OSError, subprocess.SubprocessError) as e:
-                self.log(f"Icône non récupérée : {e}\n")
-        self.desktop(name, dest, icon)
-        self.record("appimage", name)
-
-
-    def make_icon(self):
-        exe = filedialog.askopenfilename(title="1. Choisir le programme", initialdir="/opt")
-        if not exe:
-            return
-        icon = filedialog.askopenfilename(title="2. Choisir l'image", filetypes=[("Image", "*.png *.svg *.xpm")])
-        self.desktop(re.sub(r"[^A-Za-z0-9._-]", "-", Path(exe).stem), exe, icon or "application-x-executable")
-
-# --- Message à la fin d'une installation ---
-def announce_command(method):
-    def wrapper(self, command, done=None, root=False, quiet=False):
-        words = " ".join(command).split()
-        installing = (any(w in words for w in ("install", "-U", "-S"))
-                      and not any(w in words for w in ("-s", "--print", "--assumeno", "--dry-run", "--reinstall")))
-        removing = (any(w in words for w in ("remove", "uninstall", "purge"))
-                    and not any(w in words for w in ("-s", "--print", "--assumeno", "--dry-run", "--unused", "linux-facile")))
-        def finished(code, text):
-            if done:
-                done(code, text)
-            else:
-                self.log("✘ Échec\n" if code else "✔ Terminé\n")
-            if removing:
-                if code:
-                    messagebox.showerror("Linux Facile", "La désinstallation a échoué. Ouvrez la console pour voir pourquoi.")
-                else:
-                    messagebox.showinfo("Linux Facile", "Désinstallation terminée.")
-            elif not code:
-                messagebox.showinfo("Linux Facile", "Installation terminée.")
-            elif not ("--classic" in text and "--classic" not in words):
-                messagebox.showerror("Linux Facile", "L'installation a échoué. Ouvrez la console pour voir pourquoi.")
-        return method(self, command, finished if installing or removing else done, root, quiet)
-    return wrapper
-
-def announce_file(method):
-    def wrapper(self, *args):
-        self.recorded = None
-        method(self, *args)
-        if self.recorded:
-            messagebox.showinfo("Linux Facile", f"Installation de {self.recorded} terminée.")
-    return wrapper
-
-def remember(method):
-    def wrapper(self, kind, ident, add=True):
-        method(self, kind, ident, add)
-        if add:
-            self.recorded = ident
-        else:
-            self.removed = ident
-    return wrapper
-
-def announce_removal(method):
-    def wrapper(self, kind, ident):
-        self.removed = None
-        method(self, kind, ident)
-        if kind in ("appimage", "archive") and self.removed:
-            messagebox.showinfo("Linux Facile", f"Désinstallation de {ident} terminée.")
-    return wrapper
-
-App.uninstall = announce_removal(App.uninstall)
-App.run = announce_command(App.run)
-App.record = remember(App.record)
-App.appimage = announce_file(App.appimage)
-App.archive = announce_file(App.archive)
-
-# --- Mise à l'échelle de l'affichage ---
-SCALE_FILE = Path.home() / ".config/linux-facile/echelle"
-SCALES = ["Automatique", "80 %", "90 %", "100 %", "110 %", "125 %", "150 %", "175 %", "200 %"]
-
-def saved_scale():
-    try:
-        value = SCALE_FILE.read_text(encoding="utf-8").strip()
-        return value if value in SCALES else SCALES[0]
-    except OSError:
-        return SCALES[0]
-
-def scale_factor(win):
-    choice = saved_scale()
-    if choice != SCALES[0]:
-        return int(choice.split()[0]) / 100
-    dpi = 0
-    if shutil.which("xrdb"):
-        found = re.search(r"Xft\.dpi:\s*([\d.]+)", subprocess.run(["xrdb", "-query"], capture_output=True, text=True).stdout)
-        dpi = float(found.group(1)) if found else 0
-    by_dpi = (dpi or win.winfo_fpixels("1i")) / 96
-    # la densité annoncée est parfois excessive : on la limite selon la taille de l'écran
-    short, long = sorted((win.winfo_screenwidth(), win.winfo_screenheight()))
-    if short < 650:  # très petit écran
-        return 0.8
-    # au-delà de 100 % uniquement si l'écran dépasse 1920 x 1080 en proportion
-    return min(max(by_dpi, 1), max(1, min(long / 1920, short / 1080)), 3)
-
-def apply_scale(win):
-    f = scale_factor(win)
-    # les polices Tk sont en pixels sous Linux : il faut les agrandir une par une
-    for name in tkfont.names(win):
-        font = tkfont.nametofont(name, root=win)
-        size = font.cget("size")
-        pixels = -size if size < 0 else (size or 9) * 96 / 72
-        font.configure(size=-round(pixels * f))
-    ttk.Style(win).configure("Treeview", rowheight=tkfont.nametofont("TkDefaultFont", root=win).metrics("linespace") + round(6 * f))
-
-    def widgets(w):
-        for child in w.winfo_children():
-            yield child
-            yield from widgets(child)
-    for w in widgets(win):
-        if isinstance(w, ttk.Treeview):
-            for col in w["columns"]:
-                w.column(col, width=round(w.column(col, "width") * f))
-        elif isinstance(w, tk.Label):
-            if w.cget("wraplength"):
-                w.configure(wraplength=round(int(str(w.cget("wraplength"))) * f))
-            w.configure(font=("TkDefaultFont", -round(13 * f), "bold"))
-
-    win.update_idletasks()
-    width = max(round(850 * f), win.winfo_reqwidth())
-    height = max(round(560 * f), win.winfo_reqheight())
-    win.geometry(f"{min(width, win.winfo_screenwidth() - 40)}x{min(height, win.winfo_screenheight() - 80)}")
-
-    # réglage manuel dans la section Maintenance
-    box = ttk.Frame(win.pages[5]); box.pack(pady=8)
-    ttk.Label(box, text="Échelle de l'affichage : ").pack(side="left")
-    combo = ttk.Combobox(box, values=SCALES, state="readonly", width=14)
-    combo.set(saved_scale()); combo.pack(side="left")
-
-    def change(_):
-        SCALE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        SCALE_FILE.write_text(combo.get(), encoding="utf-8")
-        if win.busy:
-            return messagebox.showinfo("Linux Facile", "Le réglage sera appliqué au prochain démarrage.")
-        win.destroy()
-        os.execv(sys.executable, [sys.executable, os.path.abspath(sys.argv[0])])
-    combo.bind("<<ComboboxSelected>>", change)
-
-def scaled(init):
-    def wrapper(self, *args):
-        init(self, *args)
-        apply_scale(self)
-    return wrapper
-
-App.__init__ = scaled(App.__init__)
-
-# --- Demande du mot de passe quand le champ est vide ---
-def ask_password(self):
-    if not self.pwd.get():
-        password = simpledialog.askstring("Mot de passe", "Entrez votre mot de passe sudo :", show="•", parent=self)
-        if password:
-            self.pwd.insert(0, password)
-    return bool(self.pwd.get())
-
-def password_first(method):
-    def wrapper(self, command, done=None, root=False, quiet=False):
-        if root and not self.busy and not self.ask_password():
-            return self.log("Opération annulée.\n")
-        return method(self, command, done, root, quiet)
-    return wrapper
-
-def forget_wrong_password(method):
-    def wrapper(self, text):
-        method(self, text)
-        if re.search(r"incorrect (password|authentication)|authentication failed|sorry, try again", text, re.I):
-            self.pwd.delete(0, "end")
-            messagebox.showerror("Linux Facile", "Mot de passe refusé.")
-    return wrapper
-
-App.ask_password = ask_password
-App.run = password_first(App.run)
-App.log = forget_wrong_password(App.log)
+def activate(app):
+    (app.get_active_window() or Win(app)).present()
 
 if __name__ == "__main__":
-    App().mainloop()
+    GLib.set_prgname("linux-facile")
+    app = Gtk.Application(application_id="io.github.philippe_lev.LinuxFacile")
+    app.connect("activate", activate)
+    app.run()

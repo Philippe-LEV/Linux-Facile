@@ -1,6 +1,6 @@
 ![Linux Facile](linux-facile-logo.png)
 
-Version 1.5. Installer et désinstaller des logiciels sur Ubuntu sans retenir les commandes.
+Version 2.0. Installer et désinstaller des logiciels sur Ubuntu sans retenir les commandes.
 
 ![Installation locale](capture-1.png)
 
@@ -11,7 +11,7 @@ Version 1.5. Installer et désinstaller des logiciels sur Ubuntu sans retenir le
 - Ligne de commande, mises à jour et nettoyage
 
 ## Installation
-    sudo apt install ./linux-facile_1.5_all.deb
+    sudo apt install ./linux-facile_2.0_all.deb
 
 Voir le [mode d'emploi](MODE_EMPLOI.md).
 
@@ -19,3 +19,8 @@ Voir le [mode d'emploi](MODE_EMPLOI.md).
 Conçu pour Ubuntu. Les installations et désinstallations n'ont pas été validées par des tests automatiques sur un système réel. Utilisation à vos risques.
 
 © 2026 Philippe LEVEQUE, licence MIT. Créé avec l'aide de Claude AI.
+
+## Mises à jour
+Au lancement, l'application consulte GitHub et propose d'installer une nouvelle version.
+
+Contact : [freeman059@gmail.com](mailto:freeman059@gmail.com). Dépôt : <https://github.com/Philippe-LEV/Linux-Facile>
